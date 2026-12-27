@@ -1,0 +1,245 @@
+/// Blood Clock 3D. The dithered watch face stands on a circular pillar in black
+/// space, with a dim room blurred far behind it.
+namespace bloodshot.clock3d
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+
+priv const TAU: f32 = 6.2831855
+
+priv const PILLAR_R: f32 = 1.0
+priv const PILLAR_H: f32 = 3.0
+priv const DIAL_Y: f32 = 2.02
+priv const DIAL_R: f32 = 0.86
+priv const DIAL_Z: f32 = 1.012
+
+priv const CREAM: bloodshot.V3 = bloodshot.V3.srgb(255u8, 243u8, 236u8)
+priv const INK: bloodshot.V3 = bloodshot.V3.srgb(10u8, 10u8, 10u8)
+priv const BLOOD: bloodshot.V3 = bloodshot.V3.srgb(255u8, 66u8, 88u8)
+priv const RIMRED: bloodshot.V3 = bloodshot.V3.srgb(220u8, 31u8, 58u8)
+priv const STEEL: bloodshot.V3 = bloodshot.V3.srgb(96u8, 106u8, 128u8)
+
+priv const BASE_H: u64 = 21
+priv const BASE_M: u64 = 47
+priv const BASE_S: u64 = 36
+
+priv const DURATION_MS: u64 = 4000
+
+/// Hand angles in radians, measured clockwise from twelve o'clock.
+priv fn hand_angles(t_ns: u64) -> (f32, f32, f32) {
+    let secs = t_ns.to_f32() / 1000000000.0
+    let s = BASE_S.to_f32() + secs
+    let m = BASE_M.to_f32() + s / 60.0
+    let h = (BASE_H % 12).to_f32() + m / 60.0
+    (h / 12.0 * TAU, m / 60.0 * TAU, s / 60.0 * TAU)
+}
+
+/// A rounded bar growing from the origin along `+Y`, so a rotation about `+Z`
+/// swings it like a clock hand.
+priv fn bar(len: f32, wide: f32, thick: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D.slab(v(wide, len, thick), wide * 0.35)
+    bloodshot.mesh_transform(mut m, bloodshot.Transform3D.at(v(0.0, len * 0.5, 0.0)))
+    m
+}
+
+priv fn tick_mesh(major: bool) -> bloodshot.Mesh3D {
+    let len: f32 = if major { 0.20 } else { 0.11 }
+    let wide: f32 = if major { 0.060 } else { 0.028 }
+    // Flat in XZ so the dial pitch lays it on the face, length along -Z.
+    let m = bloodshot.Mesh3D.slab(v(wide, 0.018, len), wide * 0.4)
+    let y = DIAL_R - 0.09 - len * 0.5
+    bloodshot.mesh_transform(mut m, bloodshot.Transform3D.at(v(0.0, 0.0, -y)))
+    m
+}
+
+@derive(Copy)
+pub struct Clock {
+    priv pillar: bloodshot.MeshId
+    priv dial: bloodshot.MeshId
+    priv bezel: bloodshot.MeshId
+    priv tick_major: bloodshot.MeshId
+    priv tick_minor: bloodshot.MeshId
+    priv hour: bloodshot.MeshId
+    priv minute: bloodshot.MeshId
+    priv second: bloodshot.MeshId
+    priv pin: bloodshot.MeshId
+    priv floor: bloodshot.MeshId
+    priv wall: bloodshot.MeshId
+    priv lamp: bloodshot.MeshId
+    priv star: bloodshot.MeshId
+}
+
+/// Face the dial and its furniture toward the camera at `+Z`.
+priv fn face_dial() -> bloodshot.Transform3D {
+    bloodshot.Transform3D.compose(
+        bloodshot.Transform3D.at(v(0.0, DIAL_Y, DIAL_Z)),
+        bloodshot.Transform3D.pitch(bloodshot.Transform3D {}, std.f32.PI * 0.5))
+}
+
+priv fn spin(angle: f32) -> bloodshot.Transform3D {
+    bloodshot.transform_axis_angle(v(0.0, 0.0, 1.0), -angle)
+}
+
+/// Place a flat, dial-facing part at `angle` around the face, `z` in front of it.
+/// The spin happens before the translation, so it turns about the dial centre.
+priv fn on_dial(angle: f32, z: f32) -> bloodshot.Transform3D {
+    bloodshot.Transform3D.compose(
+        bloodshot.Transform3D.at(v(0.0, DIAL_Y, DIAL_Z + z)),
+        bloodshot.Transform3D.compose(spin(angle),
+            bloodshot.Transform3D.pitch(bloodshot.Transform3D {}, std.f32.PI * 0.5)))
+}
+
+priv fn camera(t: f32) -> bloodshot.Camera3D {
+    let u = ui.clamp01(t / bloodshot.secs(bloodshot.ms(DURATION_MS)))
+    let eye = v(0.0, 1.98 + 0.04 * u, 7.60 - 0.55 * u)
+    let aim = v(0.0, 1.86, 0.60)
+    // Focus on the dial surface, not the plane through its centre.
+    let focus = v(0.0, DIAL_Y, DIAL_Z).sub(eye).length()
+    // Moderate stop: the dial stays sharp and the room behind it falls apart.
+    bloodshot.Camera3D.photograph(eye, aim, focus, 0.24, 0.52, 4.0)
+}
+
+priv fn expose(r: Clock, mut s: bloodshot.Scene3D, open: bloodshot.Camera3D, close: bloodshot.Camera3D, t: f32) {
+    s.begin_shutter(open, close, bloodshot.Trace3D {
+        spp: 40u32, bounces: 4u32, sample_key: .Some(4242u64)
+        denoise_passes: 3u32, coverage_filter: 0.62
+        environment: v(0.004, 0.004, 0.006), exposure: 1.05
+    })
+
+    let stone = bloodshot.Material3D { albedo: v(0.030, 0.031, 0.036), roughness: 0.52 }
+    let metal = bloodshot.Material3D { albedo: STEEL, metallic: 1.0, roughness: 0.28 }
+    let cream = bloodshot.Material3D { albedo: CREAM, roughness: 0.62 }
+    let ink = bloodshot.Material3D { albedo: INK, roughness: 0.44 }
+    let blood = bloodshot.Material3D { albedo: BLOOD, roughness: 0.38 }
+    let rim = bloodshot.Material3D { albedo: RIMRED, metallic: 0.85, roughness: 0.30 }
+
+    // The pillar, the floor and the far wall.
+    s.instance(r.pillar, bloodshot.Transform3D.at(v(0.0, PILLAR_H * 0.5, 0.0)), stone)
+    s.instance(r.floor, bloodshot.Transform3D.at(v(0.0, -0.10, 0.0)), stone)
+    s.instance(r.wall, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.018, 0.018, 0.022), roughness: 0.78
+    })
+
+    // The face, its rim and the ticks.
+    s.instance(r.dial, face_dial(), cream)
+    s.instance(r.bezel, face_dial(), rim)
+    for i in 0..60 {
+        let a = i.to_f32() / 60.0 * TAU
+        let major = i % 5 == 0
+        let xf = on_dial(a, 0.012)
+        if major {
+            s.instance(r.tick_major, xf, bloodshot.Material3D { albedo: RIMRED, roughness: 0.42 })
+        } else {
+            s.instance(r.tick_minor, xf, metal)
+        }
+    }
+
+    // The hands, the pin and a red bloom behind the second hand.
+    let (h, m, sec) = hand_angles(t.to_u64() * 1000000u64)
+    let hand_at = bloodshot.Transform3D.compose(
+        bloodshot.Transform3D.at(v(0.0, DIAL_Y, DIAL_Z + 0.030)), spin(h))
+    s.instance(r.hour, hand_at, ink)
+    let minute_at = bloodshot.Transform3D.compose(
+        bloodshot.Transform3D.at(v(0.0, DIAL_Y, DIAL_Z + 0.042)), spin(m))
+    s.instance(r.minute, minute_at, ink)
+    let second_at = bloodshot.Transform3D.compose(
+        bloodshot.Transform3D.at(v(0.0, DIAL_Y, DIAL_Z + 0.054)), spin(sec))
+    s.instance(r.second, second_at, blood)
+    s.instance(r.pin, bloodshot.Transform3D.compose(
+        bloodshot.Transform3D.at(v(0.0, DIAL_Y, DIAL_Z + 0.062)),
+        bloodshot.Transform3D.pitch(bloodshot.Transform3D {}, std.f32.PI * 0.5)), blood)
+
+    // Room lights far behind: emissive panels that blur into soft glows.
+    let lamp = bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), roughness: 0.9, emission: v(1.6, 1.35, 1.1) }
+    let cool = bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), roughness: 0.9, emission: v(0.35, 0.5, 0.85) }
+    s.instance(r.lamp, bloodshot.Transform3D.at(v(-3.4, 2.6, -9.5)), lamp)
+    s.instance(r.lamp, bloodshot.Transform3D.at(v(3.9, 3.1, -11.0)), cool)
+    s.instance(r.lamp, bloodshot.Transform3D.at(v(0.6, 1.6, -10.6)), lamp)
+
+    // A sparse starfield, far enough to read as soft points.
+    for i in 0..28 {
+        let a = (i * 37 % 360).to_f32() / 360.0 * TAU
+        let rad = 6.0 + (i * 13 % 90).to_f32() / 10.0
+        let y = 3.2 + (i * 29 % 70).to_f32() / 10.0
+        s.instance(r.star, bloodshot.Transform3D.at(v(
+            std.f32.cos(a) * rad, y, -16.0 - (i % 5).to_f32())), bloodshot.Material3D {
+            albedo: v(0.0, 0.0, 0.0), roughness: 0.9, emission: v(0.9, 0.85, 0.95)
+        })
+    }
+
+    // One key on the dial so the cream catches a highlight.
+    s.area_light(r.lamp, v(-1.9, 4.3, 2.6), v(0.0, DIAL_Y, 0.0), v(0.0, 1.0, 0.0), 1.5, 1.5, v(120.0, 108.0, 96.0))
+    // A cool rim behind the pillar so its silhouette separates from the black.
+    s.area_light(r.lamp, v(2.2, 2.9, -2.4), v(0.0, 1.5, 0.0), v(0.0, 1.0, 0.0), 1.1, 1.6, v(38.0, 48.0, 72.0))
+}
+
+impl bloodshot.Painter for Clock {
+    fn draw(r: Clock, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("space", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            let open = camera(t)
+            let close = camera(t + stage.shutter_s)
+            expose(r, mut stage.scene3d, open, close, t)
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.06, bloom_threshold: 1.30, bloom_intensity: 0.055
+                bloom_radius_px: 22.0, vignette: 0.22
+            })
+        }
+    }
+}
+
+priv fn film() -> bloodshot.Scene<Clock> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let clock = Clock {
+        pillar: g.add(bloodshot.Mesh3D.cylinder(PILLAR_R, PILLAR_H, 144, true))
+        dial: g.add(bloodshot.Mesh3D.disc(DIAL_R, 144))
+        bezel: g.add(bloodshot.Mesh3D.ring(DIAL_R, DIAL_R + 0.085, 0.085, 0.02, 144))
+        tick_major: g.add(tick_mesh(true))
+        tick_minor: g.add(tick_mesh(false))
+        hour: g.add(bar(0.46, 0.062, 0.030))
+        minute: g.add(bar(0.66, 0.040, 0.026))
+        second: g.add(bar(0.76, 0.016, 0.020))
+        pin: g.add(bloodshot.Mesh3D.cylinder(0.040, 0.030, 48, true))
+        floor: g.add(bloodshot.Mesh3D.slab(v(40.0, 0.12, 40.0), 0.02))
+        wall: g.add(bloodshot.Mesh3D.cyclorama(40.0, 8.0, -14.0, 3.0, 12.0))
+        lamp: g.add(bloodshot.Mesh3D.panel())
+        star: g.add(bloodshot.Mesh3D.octahedron(0.045))
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Face")
+    seq.seek(bloodshot.ms(1400))
+    let _ = seq.beat("Sweep")
+    seq.seek(bloodshot.ms(DURATION_MS))
+    bloodshot.Scene<Clock> {
+        title: "Blood Clock 3D", duration_ns: bloodshot.ms(DURATION_MS), rig: move clock
+        geometry: move g, spec: bloodshot.CanvasSpec.hd1080p60()
+        tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+/// Build Blood Clock 3D with its default values.
+pub fn clock3d_scene() -> bloodshot.Scene<Clock> fails { bloodshot.Error } {
+    film()?
+}
+
+/// Run Blood Clock 3D with explicit film CLI arguments.
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        match params.finish()? {
+            .Some(opts) => bloodshot.run_scene_cli(film()?, opts)
+            .None => 0u8
+        }
+    } catch {
+        e => { std.sys.Stdio.eprintln("Blood Clock 3D: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}

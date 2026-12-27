@@ -9,3 +9,6 @@
 /clock
 shot*.png
 shot.ps1
+
+/clock3d/node_modules/
+/clock3d/out/

@@ -12,6 +12,32 @@ and a red bloom trailing the second hand. Everything is emitted as triangles int
 
 ![Close-up of the dial](docs/dial.png)
 
+## Windows x64 downloads
+
+[Version 1.0.0](https://github.com/Marusame00/Blood-Clock/releases/tag/v1.0.0) includes `clockui.exe` (the pixel-art desktop clock) and `clock3d.exe` (the interactive 3D clock). Both use local time and open without a console. The 3D version needs the Microsoft Edge WebView2 Runtime and WebGL, but opens no external browser and needs no server or network. Drag to orbit, scroll to zoom, or press Space to toggle rotation.
+
+## Building the 3D clock
+
+Run `clock3d\build.cmd` from an x64 Visual Studio 2022 Build Tools developer prompt with the C++ workload, Windows SDK and Node.js 20 with npm. It fetches the pinned WebView2 SDK and npm dependencies, bundles Three.js and the GLB, and embeds them in `clock3d.exe` with the static loader. WebView2 stores its profile under `%LOCALAPPDATA%\BloodClock3D`.
+
+The scene was built with [Bloodshot](https://github.com/anomalyco/bloodshot) at [89208b7](https://github.com/anomalyco/bloodshot/tree/89208b71ef7d430e171a3634c0dc9f8b89209539). The full film source is `clock3d/clock3d.blood.in` (the suffix keeps it out of the terminal clock package). `clock3d/clock3d.glb` is the frame-zero export. To regenerate it from the repository root in Git Bash, with Bloodshot's Windows prerequisites installed:
+
+```bash
+clock_dir="$PWD/clock3d"
+git clone https://github.com/anomalyco/bloodshot.git ../bloodshot-v1
+cd ../bloodshot-v1
+git checkout 89208b71ef7d430e171a3634c0dc9f8b89209539
+mkdir -p src/examples/studies
+cp "$clock_dir/clock3d.blood.in" src/examples/studies/clock3d.blood
+./scripts/bloodshot setup
+source target/win/env.sh
+./scripts/bloodshot verify clock3d
+./target/clock3d.exe --export-glb "$clock_dir/clock3d.glb" --at f0
+./target/clock3d.exe --size 640x360 --scale 1 -o target/clock3d.mp4
+```
+
+The optional movie uses the film timeline. The viewer instead rotates `part_65`, `part_66` and `part_67` from the exported 21:47:36 pose to the system time. If you change the scene order, check those node names before rebuilding.
+
 ## Build
 
 Needs the Blood toolchain on `PATH` plus the MSVC linker environment (`LIB`/`INCLUDE`).
