@@ -10,7 +10,7 @@ and a red bloom trailing the second hand. Everything is emitted as triangles int
 
 ![The clock window](docs/screenshot.png)
 
-![Close-up of the dial](docs/dial.png)
+![The 3D clock](docs/clock3d.png)
 
 ## Windows x64 downloads
 
