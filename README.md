@@ -8,15 +8,23 @@ a red second hand with a red centre pin, a dithered metal rim, a starfield behin
 and a red bloom trailing the second hand. Everything is emitted as triangles into a
 `ui.canvas` and pushed through `View.tris`.
 
+![The clock window](docs/screenshot.png)
+
+![Close-up of the dial](docs/dial.png)
+
 ## Build
 
 Needs the Blood toolchain on `PATH` plus the MSVC linker environment (`LIB`/`INCLUDE`).
 
+The window clock is its own package under `ui/`, because the GUI-subsystem link flag is
+package-level and the terminal clock must keep its console:
+
 ```sh
+cd ui
 blood check
 blood lint
 blood test
-blood build clockui.main -o clockui.exe
+blood build clockui.main -o ../clockui.exe
 ```
 
 ## Run
@@ -25,7 +33,8 @@ blood build clockui.main -o clockui.exe
 ./clockui.exe
 ```
 
-The terminal-only clock is a separate entry point:
+`clockui.exe` links as a GUI-subsystem binary on Windows, so launching it never opens a
+console window. The terminal-only clock is a separate entry point in the parent package:
 
 ```sh
 blood build clock.main -o clock.exe
@@ -36,13 +45,17 @@ blood build clock.main -o clock.exe
 
 | File | Purpose |
 | --- | --- |
-| `ui.blood` | Native window, canvas face, `clockui.main` |
+| `ui/ui.blood` | Native window, canvas face, `clockui.main` |
+| `ui/package.blood` | UI package manifest, GUI-subsystem link flag |
 | `main.blood` | Terminal clock, `clock.main` |
-| `package.blood` | Package manifest |
+| `package.blood` | Terminal clock package manifest |
+| `docs/` | Screenshots used by this README |
 | `AGENTS.md` | Notes for agents working in this directory |
 
 ## Notes
 
+- `clockui.exe` is linked with `-Wl,/SUBSYSTEM:WINDOWS` from `ui/package.blood`, so it
+  runs without a console window. `clock.exe` stays a console binary.
 - The Windows D3D12 backend caps a frame at 4096 triangles (`MAX_TRIS` in
   `d3d12_win.c`); anything past that is silently dropped. A test asserts the frame
   stays under the cap.

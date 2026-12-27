@@ -1,0 +1,17 @@
+/// Native window clock (`clockui.main`, `namespace clockui`) drawing a dithered
+/// pixel-art watch face on a `pkg/ui` canvas.
+///
+/// On Windows this links as a GUI-subsystem binary, so launching it never opens a
+/// console window. The terminal clock stays in the parent package, which keeps its
+/// console subsystem.
+Package {
+    name: "clockui"
+    version: "0.1.0"
+    entry: "clockui.main"
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }]
+    ffi: Ffi {
+        windows: Link {
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}
