@@ -1,0 +1,494 @@
+namespace clockui
+
+@derive(Copy, Eq) pub enum Msg { Tick { hour: u64, minute: u64, second: u64, nano: u64 } }
+
+@derive(Copy) pub struct State {
+    hour: u64 = 0
+    minute: u64 = 0
+    second: u64 = 0
+    nano: u64 = 0
+}
+
+const TAU: f32 = 6.2831855
+const GRID: i64 = 128
+const CELL: f32 = 2.5
+const FACE: f32 = 320.0
+const CANVAS_H: f32 = 320.0
+const WIN_W: f32 = 348.0
+const WIN_H: f32 = 462.0
+
+const INK_BG: u8 = 0
+const INK_RIM: u8 = 1
+const INK_RIM_DIM: u8 = 2
+const INK_TICK: u8 = 3
+const INK_HOUR: u8 = 4
+const INK_MIN: u8 = 5
+const INK_SEC: u8 = 6
+const INK_TEXT: u8 = 7
+const INK_DIAL: u8 = 8
+const INK_DIAL_DIM: u8 = 9
+const INK_STAR: u8 = 10
+const INK_STAR_DIM: u8 = 11
+const INK_CROWN: u8 = 12
+
+const DIGITS: [[u8; 5]; 10] = [
+    [7, 5, 5, 5, 7],
+    [2, 6, 2, 2, 7],
+    [7, 1, 7, 4, 7],
+    [7, 1, 7, 1, 7],
+    [5, 5, 7, 1, 1],
+    [7, 4, 7, 1, 7],
+    [7, 4, 7, 5, 7],
+    [7, 1, 1, 1, 1],
+    [7, 5, 7, 5, 7],
+    [7, 5, 7, 1, 7],
+]
+
+const COLON: [u8; 5] = [0, 2, 0, 2, 0]
+
+fn ink_of(k: u8) -> ui.Color {
+    match k {
+        INK_RIM => ui.Color.srgb(255, 243, 236, 1.0)
+        INK_RIM_DIM => ui.Color.srgb(120, 112, 118, 1.0)
+        INK_TICK => ui.Color.srgb(22, 18, 22, 1.0)
+        INK_HOUR => ui.Color.srgb(16, 12, 16, 1.0)
+        INK_MIN => ui.Color.srgb(16, 12, 16, 1.0)
+        INK_SEC => ui.Color.srgb(255, 66, 88, 1.0)
+        INK_TEXT => ui.Color.srgb(255, 243, 236, 1.0)
+        INK_DIAL => ui.Color.srgb(255, 243, 236, 1.0)
+        INK_DIAL_DIM => ui.Color.srgb(228, 216, 210, 1.0)
+        INK_STAR => ui.Color.srgb(255, 243, 236, 1.0)
+        INK_STAR_DIM => ui.Color.srgb(120, 112, 118, 1.0)
+        INK_CROWN => ui.Color.srgb(220, 31, 58, 1.0)
+        _ => ui.Color.srgb(10, 10, 10, 1.0)
+    }
+}
+
+fn push_tri(mut tris: Vec<ui.engine.TriInst>, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, ink: ui.Color) {
+    tris.push(ui.engine.tri_inst(ax, ay, bx, by, cx, cy, ink, ink, ink, 1.0, ui.engine.NO_CLIP, 0u32))
+}
+
+fn px_raw(mut tris: Vec<ui.engine.TriInst>, gx: i64, gy: i64, s: f32, k: u8) {
+    if gx < 0 || gy < 0 { return }
+    if gx > 200 || gy > 200 { return }
+    let x0 = gx.to_f32() * s
+    let y0 = gy.to_f32() * s
+    let x1 = x0 + s
+    let y1 = y0 + s
+    let ink = ink_of(k)
+    push_tri(mut tris, x0, y0, x1, y0, x1, y1, ink)
+    push_tri(mut tris, x0, y0, x1, y1, x0, y1, ink)
+}
+
+fn px(mut tris: Vec<ui.engine.TriInst>, gx: i64, gy: i64, s: f32, k: u8) {
+    if gx < 0 || gy < 0 { return }
+    if gx >= GRID || gy >= GRID { return }
+    px_raw(mut tris, gx, gy, s, k)
+}
+
+fn glyph(mut tris: Vec<ui.engine.TriInst>, ch: u8, x0: f32, y0: f32, scale: i64, cell: f32, k: u8) {
+    let rows = if ch == 58u8 { COLON } else {
+        let d = ch - 48u8
+        if d > 9u8 { COLON } else { DIGITS[d.to_u64()] }
+    }
+    let r: i64 = 0
+    while r < 5 {
+        let bits = rows[r.to_u64()]
+        let b: i64 = 0
+        while b < 3 {
+            let mask = 4u8 >> b.to_u8()
+            if (bits & mask) != 0u8 {
+                let sy: i64 = 0
+                while sy < scale {
+                    let sx: i64 = 0
+                    while sx < scale {
+                        let gx = ((x0 + (b * scale + sx).to_f32() * cell) / cell + 0.5).to_i64()
+                        let gy = ((y0 + (r * scale + sy).to_f32() * cell) / cell + 0.5).to_i64()
+                        px_raw(mut tris, gx, gy, cell, k)
+                        sx += 1
+                    }
+                    sy += 1
+                }
+            }
+            b += 1
+        }
+        r += 1
+    }
+}
+
+fn text_cells(n: i64, scale: i64) -> i64 {
+    n * 4 * scale - scale
+}
+
+fn text_w(s: str, scale: i64, cell: f32) -> f32 {
+    text_cells(s.len().to_i64(), scale).to_f32() * cell
+}
+
+fn draw_text(mut tris: Vec<ui.engine.TriInst>, s: str, x0: f32, y0: f32, scale: i64, cell: f32, k: u8) {
+    let n = s.len().to_i64()
+    let i: i64 = 0
+    while i < n {
+        glyph(mut tris, s.byte(i.to_u64()), x0 + (i * 4 * scale).to_f32() * cell, y0, scale, cell, k)
+        i += 1
+    }
+}
+
+fn disc(mut tris: Vec<ui.engine.TriInst>, gx: f32, gy: f32, gr: f32, k: u8) {
+    let seg: i64 = 72
+    let ink = ink_of(k)
+    let cx = gx * CELL
+    let cy = gy * CELL
+    let r = gr * CELL
+    let i: i64 = 0
+    while i < seg {
+        let a0 = i.to_f32() / seg.to_f32() * TAU
+        let a1 = (i + 1).to_f32() / seg.to_f32() * TAU + 0.02
+        push_tri(mut tris, cx, cy, cx + std.f32.cos(a0) * r, cy + std.f32.sin(a0) * r, cx + std.f32.cos(a1) * r, cy + std.f32.sin(a1) * r, ink)
+        i += 1
+    }
+}
+
+fn ring_fill(mut tris: Vec<ui.engine.TriInst>, r0: f32, r1: f32, a_from: f32, a_to: f32, k: u8) {
+    let seg: i64 = 72
+    let ink = ink_of(k)
+    let cx = 64.0 * CELL
+    let cy = 64.0 * CELL
+    let i: i64 = 0
+    while i < seg {
+        let a0 = a_from + (a_to - a_from) * i.to_f32() / seg.to_f32()
+        let a1 = a_from + (a_to - a_from) * (i + 1).to_f32() / seg.to_f32() + 0.02
+        let c0 = std.f32.cos(a0)
+        let s0 = std.f32.sin(a0)
+        let c1 = std.f32.cos(a1)
+        let s1 = std.f32.sin(a1)
+        push_tri(mut tris, cx + c0 * r0, cy + s0 * r0, cx + c0 * r1, cy + s0 * r1, cx + c1 * r1, cy + s1 * r1, ink)
+        push_tri(mut tris, cx + c0 * r0, cy + s0 * r0, cx + c1 * r1, cy + s1 * r1, cx + c1 * r0, cy + s1 * r0, ink)
+        i += 1
+    }
+}
+
+fn bar(mut tris: Vec<ui.engine.TriInst>, angle: f32, r0: f32, r1: f32, hw: f32, k: u8) {
+    let cx = 64.0 * CELL
+    let cy = 64.0 * CELL
+    let dx = std.f32.cos(angle)
+    let dy = std.f32.sin(angle)
+    let nx = -dy * hw * CELL
+    let ny = dx * hw * CELL
+    let ax = cx + dx * r0 * CELL
+    let ay = cy + dy * r0 * CELL
+    let bx = cx + dx * r1 * CELL
+    let by = cy + dy * r1 * CELL
+    let ink = ink_of(k)
+    push_tri(mut tris, ax + nx, ay + ny, ax - nx, ay - ny, bx - nx, by - ny, ink)
+    push_tri(mut tris, ax + nx, ay + ny, bx - nx, by - ny, bx + nx, by + ny, ink)
+}
+
+fn hand(mut tris: Vec<ui.engine.TriInst>, angle: f32, len: f32, w0: f32, w1: f32, k: u8) {
+    let cx = 64.0 * CELL
+    let cy = 64.0 * CELL
+    let dx = std.f32.cos(angle)
+    let dy = std.f32.sin(angle)
+    let nx = -dy
+    let ny = dx
+    let l = len * CELL
+    let a = w0 * CELL
+    let b = w1 * CELL
+    let ink = ink_of(k)
+    let x0 = cx + nx * a
+    let y0 = cy + ny * a
+    let x1 = cx - nx * a
+    let y1 = cy - ny * a
+    let x2 = cx + dx * l + nx * b
+    let y2 = cy + dy * l + ny * b
+    let x3 = cx + dx * l - nx * b
+    let y3 = cy + dy * l - ny * b
+    push_tri(mut tris, x0, y0, x1, y1, x3, y3, ink)
+    push_tri(mut tris, x0, y0, x3, y3, x2, y2, ink)
+}
+
+fn dial_weave(mut tris: Vec<ui.engine.TriInst>, cx: f32, cy: f32, r: f32) {
+    let y: i64 = 0
+    while y < GRID {
+        let x: i64 = 0
+        while x < GRID {
+            let dx = x.to_f32() + 0.5 - cx
+            let dy = y.to_f32() + 0.5 - cy
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            if d < r && x % 2 == 0 && y % 2 == 0 && (x / 2 + y / 2) % 4 == 0 {
+                px(mut tris, x, y, CELL, INK_DIAL_DIM)
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn rim(mut tris: Vec<ui.engine.TriInst>, cx: f32, cy: f32) {
+    ring_fill(mut tris, 51.5 * CELL, 58.5 * CELL, 0.0, TAU, INK_RIM_DIM)
+    ring_fill(mut tris, 52.5 * CELL, 57.5 * CELL, 3.49, 5.24, INK_RIM)
+    let y: i64 = 0
+    while y < GRID {
+        let x: i64 = 0
+        while x < GRID {
+            let dx = x.to_f32() + 0.5 - cx
+            let dy = y.to_f32() + 0.5 - cy
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            if d >= 51.5 && d < 58.5 && (x + y) % 2 == 0 && (x / 2 + y / 2) % 4 == 0 {
+                px(mut tris, x, y, CELL, INK_RIM)
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn numeral(mut tris: Vec<ui.engine.TriInst>, s: str, px_x: f32, px_y: f32, scale: i64, k: u8) {
+    let w = text_w(s, scale, CELL)
+    let h = (5 * scale).to_f32() * CELL
+    draw_text(mut tris, s, px_x - w * 0.5, px_y - h * 0.5, scale, CELL, k)
+}
+
+fn hand_angle(frac: f32) -> f32 {
+    frac * TAU - TAU * 0.25
+}
+
+fn build(s: State) -> Vec<ui.engine.TriInst> {
+    let tris = Vec<ui.engine.TriInst>.with_capacity(16384u64)
+    let cx = 64.0
+    let cy = 64.0
+
+    let sy: i64 = 0
+    while sy < GRID {
+        let sx: i64 = 0
+        while sx < GRID {
+            let h = (sx * 73856093 + sy * 19349663) % 1000
+            if h < 5 {
+                px(mut tris, sx, sy, CELL, INK_STAR)
+            } else if h < 8 {
+                px(mut tris, sx, sy, CELL, INK_STAR_DIM)
+            }
+            sx += 1
+        }
+        sy += 1
+    }
+
+    rim(mut tris, cx, cy)
+    disc(mut tris, cx, cy, 51.5, INK_DIAL)
+    dial_weave(mut tris, cx, cy, 50.5)
+
+    let i: i64 = 0
+    while i < 60 {
+        let a = i.to_f32() / 60.0 * TAU - TAU * 0.25
+        if i % 5 == 0 {
+            bar(mut tris, a, 40.5, 47.5, 0.9, INK_TICK)
+        } else {
+            bar(mut tris, a, 44.5, 47.5, 0.4, INK_TICK)
+        }
+        i += 1
+    }
+
+    numeral(mut tris, "12", 160.0, 77.5, 2, INK_TICK)
+    numeral(mut tris, "3", 242.5, 160.0, 2, INK_TICK)
+    numeral(mut tris, "6", 160.0, 242.5, 2, INK_TICK)
+    numeral(mut tris, "9", 77.5, 160.0, 2, INK_TICK)
+
+    let hf = (s.hour % 12).to_f32() + s.minute.to_f32() / 60.0 + s.second.to_f32() / 3600.0
+    let mf = s.minute.to_f32() + s.second.to_f32() / 60.0
+    let sf = s.second.to_f32() + s.nano.to_f32() / 1000000000.0
+
+    hand(mut tris, hand_angle(hf / 12.0), 26.0, 1.7, 0.5, INK_HOUR)
+    hand(mut tris, hand_angle(mf / 60.0), 36.0, 1.2, 0.4, INK_MIN)
+
+    let ga = hand_angle(sf / 60.0)
+    hand(mut tris, ga, 44.0, 0.45, 0.3, INK_SEC)
+    hand(mut tris, ga + TAU * 0.5, 9.0, 0.45, 0.3, INK_SEC)
+
+    let gdx = std.f32.cos(ga)
+    let gdy = std.f32.sin(ga)
+    let gy2: i64 = 0
+    while gy2 < GRID {
+        let gx2: i64 = 0
+        while gx2 < GRID {
+            let dx = gx2.to_f32() + 0.5 - cx
+            let dy = gy2.to_f32() + 0.5 - cy
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            if d > 46.0 && d < 50.0 {
+                let along = (dx * gdx + dy * gdy) / d
+                if along > 0.985 && (gx2 + gy2) % 2 == 0 && (gx2 / 2 + gy2 / 2) % 2 == 0 {
+                    px(mut tris, gx2, gy2, CELL, INK_SEC)
+                }
+            }
+            gx2 += 1
+        }
+        gy2 += 1
+    }
+
+    let cwy: i64 = 0
+    while cwy < 8 {
+        let cwx: i64 = 0
+        while cwx < 4 {
+            if cwy % 2 == 0 {
+                px(mut tris, 57 + cwx, 60 + cwy, CELL, INK_RIM_DIM)
+            }
+            cwx += 1
+        }
+        cwy += 1
+    }
+    px(mut tris, 61, 64, CELL, INK_CROWN)
+
+    disc(mut tris, cx, cy, 3.2, INK_HOUR)
+    disc(mut tris, cx, cy, 2.2, INK_SEC)
+    disc(mut tris, cx, cy, 0.9, INK_DIAL)
+
+    tris
+}
+
+fn clock_text(s: State) -> str {
+    let out = ""
+    std.text.push_u64(mut out, s.hour)
+    out.push(":")
+    if s.minute < 10 { out.push("0") }
+    std.text.push_u64(mut out, s.minute)
+    out.push(":")
+    if s.second < 10 { out.push("0") }
+    std.text.push_u64(mut out, s.second)
+    out
+}
+
+fn read_now() -> State needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    let ts = std.time.Timestamp { ns }
+    let dt = std.time.local(ts) catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    State {
+        hour: dt.time.hour.to_u64()
+        minute: dt.time.minute.to_u64()
+        second: dt.time.second.to_u64()
+        nano: dt.time.nano.to_u64()
+    }
+}
+
+fn draw(_win: ui.app.Main, s: State, mut v: ui.View<Msg>) {
+    let tris = build(s)
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(10, 10, 10, 1.0)), pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 12.0, specified: true } })
+    let cap = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 243, 236, 1.0)) })
+    let red = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 66, 88, 1.0)) })
+    v.col("root", ui.Box { style: bg, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+        v.row("tabs", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            v.text("tab_clock", "CLOCK", red)
+            v.text("tab_local", "LOCAL", cap)
+            v.text("tab_utc", "UTC", cap)
+        }
+        v.text("sp", " ", cap)
+        v.text("sp2", " ", cap)
+        v.canvas("face", ui.Size { w: FACE, h: CANVAS_H }, { mut c, _t => c.begin() })
+        v.tris(tris.view_of())
+        v.text("dig", clock_text(s), cap)
+        v.row("cap", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.text("cap_a", "a clock written in Blood.", cap)
+            v.text("cap_b", "\u{25b6}", red)
+            v.text("cap_c", "local time, ticking.", cap)
+        }
+    }
+}
+
+fn shell(_s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.clear()
+    sh.window(ui.app.MAIN, "Blood Clock", WIN_W, WIN_H)
+}
+
+fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.Tick { hour, minute, second, nano } => {
+            s.hour = hour
+            s.minute = minute
+            s.second = second
+            s.nano = nano
+        }
+    }
+}
+
+fn drain_draws(mut r: ui.app.Runner<ui.app.Main, Msg>, mut p: ui.app.TurnPump<Msg>, s: State) needs { ui.WindowHost } {
+    loop {
+        match move p {
+            .Draw { slot } => {
+                let leased = r.take_slot(slot)
+                match move leased {
+                    .Some(lw) => {
+                        draw(ui.app.MAIN, s, mut lw.session.scene.draft)
+                        r.restore_slot(slot, move lw)
+                    }
+                    .None => {}
+                }
+                p = r.after_draw()
+            }
+            .Done => { p = .Done; break }
+            .On { .. } => { p = .Done; break }
+            .ShellChange { .. } => { p = .Done; break }
+        }
+    }
+}
+
+fn run_clock() -> u8 needs { ui.WindowHost, std.sys.Clock } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(16u64)
+    let s = read_now()
+    let opened = false
+    while r.next(mut s, shell, draw, update) {
+        if !opened {
+            if !r.is_open(ui.app.MAIN) { return 2u8 }
+            opened = true
+        }
+        let now = read_now()
+        let sink = r.begin_on_any(.Some(0u64))
+        update(mut s, Msg.Tick { hour: now.hour, minute: now.minute, second: now.second, nano: now.nano }, mut sink)
+        let p = r.end_on_any(.Some(0u64), move sink)
+        drain_draws(mut r, mut p, s)
+    }
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Clock } {
+    provide { ui.WindowHost } {
+        run_clock()
+    }
+}
+
+test "the hand angle puts twelve at the top" {
+    let a = hand_angle(0.0)
+    assert std.f32.cos(a) > -0.01 && std.f32.cos(a) < 0.01
+    assert std.f32.sin(a) < -0.99
+}
+
+test "the clock text pads minutes and seconds" {
+    assert clock_text(State { hour: 3, minute: 5, second: 7 }) == "3:05:07"
+    assert clock_text(State { hour: 23, minute: 35, second: 54 }) == "23:35:54"
+}
+
+test "the pixel font fits inside the face" {
+    assert text_cells(8, 2) == 62
+    let w = text_cells(8, 2).to_f32() * 2.0
+    assert w < FACE
+}
+
+test "a frame emits triangles for the rim, hands and text" {
+    let tris = build(State { hour: 23, minute: 35, second: 54 })
+    assert tris.len() > 200u64
+}
+
+test "the pixel font emits triangles" {
+    let t = Vec<ui.engine.TriInst>.with_capacity(64u64)
+    draw_text(mut t, "12", 0.0, 0.0, 2, 2.0, INK_TEXT)
+    assert t.len() > 0u64
+}
+
+test "a frame stays under the 4096 triangle cap" {
+    let tris = build(State { hour: 23, minute: 35, second: 54 })
+    assert tris.len() < 4096u64
+}
+
+test "the numerals emit triangles" {
+    let t = Vec<ui.engine.TriInst>.with_capacity(256u64)
+    numeral(mut t, "12", 160.0, 77.5, 2, INK_TICK)
+    assert t.len() > 0u64
+}

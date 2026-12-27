@@ -1,0 +1,186 @@
+namespace clock
+
+const W: u64 = 41
+const H: u64 = 21
+const CX: i64 = 20
+const CY: i64 = 10
+const RX: i64 = 19
+const RY: i64 = 9
+const TOL: i64 = 3000
+
+const CH_RIM: u8 = 46
+const CH_TICK: u8 = 43
+const CH_HOUR: u8 = 35
+const CH_MIN: u8 = 42
+const CH_SEC: u8 = 45
+const CH_HUB: u8 = 79
+
+const DX: [i64; 60] = [
+    0, 105, 208, 309, 407, 500, 588, 669, 743, 809,
+    866, 914, 951, 978, 995, 1000, 995, 978, 951, 914,
+    866, 809, 743, 669, 588, 500, 407, 309, 208, 105,
+    0, -105, -208, -309, -407, -500, -588, -669, -743, -809,
+    -866, -914, -951, -978, -995, -1000, -995, -978, -951, -914,
+    -866, -809, -743, -669, -588, -500, -407, -309, -208, -105,
+]
+
+const DY: [i64; 60] = [
+    -1000, -995, -978, -951, -914, -866, -809, -743, -669, -588,
+    -500, -407, -309, -208, -105, 0, 105, 208, 309, 407,
+    500, 588, 669, 743, 809, 866, 914, 951, 978, 995,
+    1000, 995, 978, 951, 914, 866, 809, 743, 669, 588,
+    500, 407, 309, 208, 105, 0, -105, -208, -309, -407,
+    -500, -588, -669, -743, -809, -866, -914, -951, -978, -995,
+]
+
+fn plot(mut grid: std.bytes.Bytes, x: i64, y: i64, ch: u8) {
+    if x < 0 || y < 0 { return }
+    let xi = x.to_u64()
+    let yi = y.to_u64()
+    if xi >= W || yi >= H { return }
+    let idx = yi * W + xi
+    let cell = grid.slice_mut(idx, idx + 1)
+    cell[0] = ch
+}
+
+fn hand(mut grid: std.bytes.Bytes, idx: u64, len: i64, ch: u8) {
+    let dx = DX[idx]
+    let dy = DY[idx]
+    let t: i64 = 1
+    while t <= len {
+        let x = CX + dx * t * 2 / 1000
+        let y = CY + dy * t / 1000
+        plot(mut grid, x, y, ch)
+        t += 1
+    }
+}
+
+fn face() -> std.bytes.Bytes {
+    let grid = std.bytes.Bytes.with_capacity(W * H)
+    let i: u64 = 0
+    while i < W * H {
+        grid.push_byte(32)
+        i += 1
+    }
+    let y: i64 = 0
+    while y < H.to_i64() {
+        let x: i64 = 0
+        while x < W.to_i64() {
+            let dx = x - CX
+            let dy = y - CY
+            let lhs = dx * dx * RY * RY + dy * dy * RX * RX
+            let rhs = RX * RX * RY * RY
+            let diff = lhs - rhs
+            if diff < 0 { diff = -diff }
+            if diff <= TOL {
+                plot(mut grid, x, y, CH_RIM)
+            }
+            x += 1
+        }
+        y += 1
+    }
+    let k: u64 = 0
+    while k < 60 {
+        if k % 5 == 0 {
+            let dx = DX[k]
+            let dy = DY[k]
+            plot(mut grid, CX + dx * 16 * 2 / 1000, CY + dy * 7 / 1000, CH_TICK)
+        }
+        k += 1
+    }
+    grid
+}
+
+fn render(hour: u64, minute: u64, second: u64) -> std.bytes.Bytes {
+    let grid = face()
+    let hi = (hour % 12) * 5 + minute / 12
+    hand(mut grid, hi, 5, CH_HOUR)
+    hand(mut grid, minute, 7, CH_MIN)
+    hand(mut grid, second, 8, CH_SEC)
+    plot(mut grid, CX, CY, CH_HUB)
+
+    let out = std.bytes.Bytes.with_capacity(2048)
+    out.push_str("\x1b[H")
+    let y: u64 = 0
+    while y < H {
+        let x: u64 = 0
+        while x < W {
+            out.push_byte(grid.view_of()[y * W + x])
+            x += 1
+        }
+        out.push_byte(10)
+        y += 1
+    }
+    out
+}
+
+fn clock_text(hour: u64, minute: u64, second: u64) -> str {
+    let s = ""
+    std.text.push_u64(mut s, hour)
+    s.push(":")
+    if minute < 10 { s.push("0") }
+    std.text.push_u64(mut s, minute)
+    s.push(":")
+    if second < 10 { s.push("0") }
+    std.text.push_u64(mut s, second)
+    s
+}
+
+fn run(once: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Cancelled } {
+    std.sys.Stdio.write_out("\x1b[?25l\x1b[2J")?
+    let frames: u64 = if once { 1 } else { 0 }
+    let n: u64 = 0
+    loop {
+        let ns = std.time.wall_ns()
+        let dt = std.time.local(std.time.Timestamp { ns })?
+        let h = dt.time.hour.to_u64()
+        let m = dt.time.minute.to_u64()
+        let s = dt.time.second.to_u64()
+        let frame = render(h, m, s)
+        frame.push_str("\n  ")
+        frame.push_str(clock_text(h, m, s))
+        frame.push_str("  local\n")
+        std.sys.Stdio.write_out(frame.view_of())?
+        n += 1
+        if once && n >= frames { break }
+        std.tasks.sleep(std.time.millis(250))?
+    }
+    std.sys.Stdio.write_out("\x1b[?25h\n")?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, std.tasks.Cancelled } {
+    let args = std.os.args()
+    let once = false
+    for a in args {
+        if a == "once" { once = true }
+    }
+    provide { std.tasks.PoolTasks } {
+        run(once)?
+    }
+}
+
+test "the direction table points up at twelve" {
+    assert DX[0] == 0
+    assert DY[0] == -1000
+    assert DX[15] == 1000
+    assert DY[15] == 0
+}
+
+test "the face has a rim and a hub" {
+    let g = face()
+    assert g.len() == W * H
+    assert g.view_of()[CY.to_u64() * W + CX.to_u64()] == 32
+}
+
+test "a rendered frame carries the hub" {
+    let f = render(3, 30, 15)
+    assert f.view_of().len() > 0
+    let s = f.to_str() ?? ""
+    assert s.contains("O")
+}
+
+test "the clock text pads minutes and seconds" {
+    assert clock_text(3, 5, 7) == "3:05:07"
+    assert clock_text(21, 47, 7) == "21:47:07"
+}
