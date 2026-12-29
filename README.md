@@ -1,5 +1,7 @@
 # Blood Clock
 
+[![BloodPkg](https://bloodpkg.org/badge/marusame00/blood-clock.svg)](https://bloodpkg.org/pkg/marusame00/blood-clock/)
+
 An analogue clock written in [Blood](https://blood-lang.org/), drawn as a dithered
 pixel-art watch face on a native `pkg/ui` canvas.
 
