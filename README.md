@@ -80,6 +80,33 @@ blood build clock.main -o clock.exe
 | `docs/` | Screenshots used by this README |
 | `AGENTS.md` | Notes for agents working in this directory |
 
+## Security scan
+
+The sources are scanned on every push and pull request by
+[hashgraph-online/blood-scanner](https://github.com/hashgraph-online/blood-scanner)
+`action-v0.12.2`, through `.github/workflows/blood-scan.yml`. The badge shows
+whether the workflow passed or failed, not the score.
+
+Local run of `blood-scanner 0.16.0` (rules 2.7.0) on 2026-12-31, commit `b3b4458`:
+
+**69/100 (D)**, gate `review` — 0 critical, 0 high, 8 medium, 0 low.
+
+The score is capped at 69 and cannot go higher while the project keeps native
+code and committed binaries. Both are deliberate, so the cap is the honest
+ceiling rather than something left to fix. Per dimension: security 49/49,
+conformance 21/21, provenance 13/13, transparency 10/10, authority 7/18.
+
+| Finding | Where | What it means |
+|---|---|---|
+| `NATIVE_BINARY_COMMITTED` (3) | `clock.exe`, `clockui.exe`, `clock3d.exe` | Build outputs are committed so releases download without a toolchain. They are not reviewed source; build from source if you need to trust them. |
+| `FFI_DEP` (4) | `package.blood:6`, `ui/package.blood:12` | `ui` and `ui.app` are granted native calls, which is how the canvas reaches D3D12. |
+| `FFI_SELF` | `ui/package.blood:13` | The UI package declares native symbols for the window and canvas. |
+
+The `authority` dimension is 7/18 because Blood's permission model does not
+constrain native code once it runs. That is a property of the language, not of
+this project. See [SECURITY.md](SECURITY.md) for the reporting process and the
+full list of deliberate limitations.
+
 ## Notes
 
 - `clockui.exe` is linked with `-Wl,/SUBSYSTEM:WINDOWS` from `ui/package.blood`, so it
