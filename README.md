@@ -1,5 +1,7 @@
 # Blood Clock
 
+[![Blood scan](https://github.com/Marusame00/Blood-Clock/actions/workflows/blood-scan.yml/badge.svg)](https://github.com/Marusame00/Blood-Clock/actions/workflows/blood-scan.yml)
+
 An analogue clock written in [Blood](https://blood-lang.org/), drawn as a dithered
 pixel-art watch face on a native `pkg/ui` canvas.
 
